@@ -5,11 +5,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from .replay import EASTERN, closing_time
+from .replay import EASTERN, EXPECTED_CLOSES, closing_time
+
+_SYMBOL_RE = re.compile(r"[A-Z]{1,5}")
+_TIMESTAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_PRICE_RE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,6})?")
+_REQUIRED_FIELDS = frozenset({"symbol", "timestamp", "open", "high", "low", "close", "volume"})
+_ALLOWED_FIELDS = _REQUIRED_FIELDS | {"halted"}
+_MAX_PRICE = Decimal(10**9)
 
 
 def validate_symbol(symbol: str) -> None:
-    if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z]{1,5}", symbol):
+    if not isinstance(symbol, str) or not _SYMBOL_RE.fullmatch(symbol):
         raise ValueError("invalid symbol")
 
 
@@ -34,12 +41,18 @@ class Bar:
         stamp = self.timestamp
         if not isinstance(stamp, datetime) or stamp.tzinfo is None or stamp.utcoffset() is None:
             raise ValueError("expected a timezone-aware timestamp")
-        if stamp.year < 2 or stamp != closing_time(stamp.astimezone(EASTERN).date()):
+        if stamp not in EXPECTED_CLOSES and (
+            stamp.year < 2 or stamp != closing_time(stamp.astimezone(EASTERN).date())
+        ):
             raise ValueError("wrong session close timestamp")
-        for name in ("open", "high", "low", "close"):
-            value = getattr(self, name)
+        for name, value in (
+            ("open", self.open),
+            ("high", self.high),
+            ("low", self.low),
+            ("close", self.close),
+        ):
             finite(value, name)
-            if not 0 < value < 10**9 or value.as_tuple().exponent < -6:
+            if not 0 < value < _MAX_PRICE or value.as_tuple().exponent < -6:
                 raise ValueError(f"invalid {name} price")
         if self.high < self.low:
             raise ValueError("inverted high and low")
@@ -52,22 +65,22 @@ class Bar:
 
     @classmethod
     def from_row(cls, row: dict) -> "Bar":
-        fields = {"symbol", "timestamp", "open", "high", "low", "close", "volume"}
-        if set(row) - {"halted"} != fields:
+        keys = row.keys()
+        if not (_REQUIRED_FIELDS <= keys <= _ALLOWED_FIELDS):
             raise ValueError("unexpected or missing fields")
         stamp = row["timestamp"]
-        if not isinstance(stamp, str) or not re.fullmatch(
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp
-        ):
+        if not isinstance(stamp, str) or not _TIMESTAMP_RE.fullmatch(stamp):
             raise ValueError("expected UTC timestamp with seconds")
         try:
-            instant = datetime.fromisoformat(stamp).astimezone(UTC)
+            instant = datetime.fromisoformat(stamp)
         except ValueError as exc:
             raise ValueError("invalid timestamp") from exc
+        if instant.tzinfo is not UTC:
+            instant = instant.astimezone(UTC)
         prices = {}
         for name in ("open", "high", "low", "close"):
             token = row[name]
-            if not isinstance(token, str) or not re.fullmatch(r"[0-9]{1,9}(\.[0-9]{1,6})?", token):
+            if not isinstance(token, str) or not _PRICE_RE.fullmatch(token):
                 raise ValueError(f"invalid {name} price")
             prices[name] = Decimal(token)
         return cls(
