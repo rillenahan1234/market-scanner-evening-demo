@@ -1,6 +1,7 @@
 """An explicit, fictional exchange schedule independent of the incoming data."""
 
 from datetime import UTC, date, datetime, time, timedelta
+from functools import cache
 from zoneinfo import ZoneInfo
 
 EASTERN = ZoneInfo("America/New_York")
@@ -40,6 +41,7 @@ CLOSURES = frozenset(
 SHORT_DAYS = {date(2024, 7, 3), date(2024, 11, 29), date(2024, 12, 24)}
 
 
+@cache
 def closing_time(day: date) -> datetime:
     if day.weekday() >= 5 or day in CLOSURES:
         raise ValueError("closed session")
@@ -58,3 +60,4 @@ def schedule(end: date, count: int = 252) -> tuple[datetime, ...]:
 
 
 EXPECTED = schedule(SESSION)
+EXPECTED_CLOSES = frozenset(EXPECTED)
